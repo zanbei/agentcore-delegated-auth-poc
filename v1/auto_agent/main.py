@@ -2,11 +2,14 @@
 
 Runs inside AgentCore Runtime (HTTP contract: POST /invocations, GET /ping on :8080).
 The runtime hands the agent a workload access token in the `WorkloadAccessToken` header.
-The agent uses it to read the user's stored token from the Token Vault, calls the downstream
-function with it, and returns only claims and the downstream result. It never returns a token.
+The agent uses it to read the user's stored token from the Token Vault and calls the downstream
+tool through the background gateway, with the Vault token as the inbound token. The downstream
+does not accept the Vault token itself (its audience is the exchange client, not the API); the
+gateway exchanges it (OBO) for a token issued to the downstream. The agent returns only claims and
+the downstream result. It never returns a token.
 
 Modes (JSON body):
-  {"mode": "use"}                        read the Vault, call downstream            (the unattended path)
+  {"mode": "use"}                        read the Vault, call the read tool through the gateway (the unattended path)
   {"mode": "connect"}                    start the 3LO flow, return the consent link
   {"mode": "complete", "sessionUri": ..} bind a finished consent to the user
   {"mode": "probe"}                      report which headers the runtime passed (names only, plus user headers)
@@ -24,12 +27,11 @@ import boto3
 
 REGION = os.environ.get("AWS_REGION", "us-west-2")
 PROVIDER = os.environ["PROVIDER_NAME"]
-SCOPES = os.environ.get("SCOPES", "openid itsm").split()
+SCOPES = os.environ.get("SCOPES", "openid itsm-bg").split()
 RETURN_URL = os.environ["RETURN_URL"]
-DOWNSTREAM_FN = os.environ["DOWNSTREAM_FN"]
-GATEWAY_URL = os.environ.get("GATEWAY_URL")
+GATEWAY_URL = os.environ["GATEWAY_URL"]
+USE_TOOL = os.environ.get("USE_TOOL", "itsm___listMyIncidents")
 dp = boto3.client("bedrock-agentcore", region_name=REGION)
-lam = boto3.client("lambda", region_name=REGION)
 
 
 def log(**kw):
@@ -50,14 +52,6 @@ def vault(wat):
     return dp.get_resource_oauth2_token(
         workloadIdentityToken=wat, resourceCredentialProviderName=PROVIDER, scopes=SCOPES,
         oauth2Flow="USER_FEDERATION", resourceOauth2ReturnUrl=RETURN_URL)
-
-
-def call_downstream(token):
-    r = lam.invoke(FunctionName=DOWNSTREAM_FN,
-                   Payload=json.dumps({"headers": {"authorization": f"Bearer {token}"}}).encode())
-    resp = json.loads(r["Payload"].read())
-    body = json.loads(resp.get("body", "{}"))
-    return resp.get("statusCode"), body
 
 
 def mcp(token, method, params=None, rid=1):
@@ -131,10 +125,23 @@ def handle(headers, body):
             text = " ".join(c.get("text", "") for c in r.get("content", []) if isinstance(c, dict))[:300]
             out["calls"].append({"tool": name, "http": st, "isError": r.get("isError"), "error": (res.get("error") if isinstance(res, dict) else None), "text": text})
     if mode == "use":
-        code, data = call_downstream(tok)
-        out["downstream_status"] = code
+        # The Vault token goes to the gateway, never to the downstream. The gateway checks it (audience,
+        # azp rule, Cedar policy), exchanges it (OBO) and calls the downstream with the exchanged token.
+        st, res = mcp(tok, "tools/call", {"name": USE_TOOL, "arguments": {}})
+        result = res.get("result", {}) if isinstance(res, dict) else {}
+        text = " ".join(c.get("text", "") for c in result.get("content", []) if isinstance(c, dict))
+        out["gateway_status"] = st
+        if st != 200 or not result or result.get("isError"):
+            out["status"] = "gateway-denied"
+            out["error"] = (res.get("error") if isinstance(res, dict) else None) or text[:300]
+            return out
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = {}
+        out["downstream_status"] = 200  # the tool call succeeded, so the downstream answered 2xx
         out["incidents"] = [i.get("number") for i in data.get("incidents", [])] if isinstance(data, dict) else None
-        out["downstream_saw"] = (data.get("caller") if isinstance(data, dict) else None)
+        out["downstream_saw"] = data.get("caller") if isinstance(data, dict) else None
     return out
 
 

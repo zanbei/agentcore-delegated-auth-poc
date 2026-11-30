@@ -218,19 +218,19 @@ python3 poc/bg3lo.py later         # after the token lifespan, then after the se
 **v1** needs the realm, the 3LO credential provider `obo-test-bg-3lo` and the Lambda `obo-test-itsm` from the setup above. Each script starts with a comment that lists what it needs; read it first.
 
 ```bash
-# on the Keycloak host: exchange client, audience mapper, 120 s access token
+# on the Keycloak host: exchange client, audience mapper, 120 s access token, scope itsm-bg for agent-bg
 BGEX_SECRET=... bash v1/keycloak-v1.sh
 bash v1/deploy_downstream_api.sh        # prints the API URL: export DOWNSTREAM_URL
-bash v1/deploy_auto_runtime.sh          # prints agentRuntimeId: export AUTO_RUNTIME_ID
+export BGEX_SECRET=... && bash v1/deploy_bg_gateway.sh    # prints the gateway id and URL: export BG_GATEWAY_ID, GATEWAY_URL
+python3 v1/attach_policy.py LOG_ONLY    # later: ENFORCE
+bash v1/deploy_auto_runtime.sh          # needs GATEWAY_URL; prints agentRuntimeId: export AUTO_RUNTIME_ID
 aws bedrock-agentcore-control update-workload-identity --name "$AUTO_RUNTIME_ID" \
   --allowed-resource-oauth2-return-urls "$KC_ISSUER/.well-known/openid-configuration"
 bash v1/deploy_launcher.sh
-export BGEX_SECRET=... && bash v1/deploy_bg_gateway.sh    # prints the gateway id and URL: export BG_GATEWAY_ID
-python3 v1/attach_policy.py LOG_ONLY    # later: ENFORCE
-GATEWAY_URL=<gateway URL> bash v1/deploy_auto_runtime.sh   # re-run so the Runtime knows the gateway
 python3 v1/p0_v2_runtime_grant.py       # grant through the Runtime (browser step), then use
-python3 v1/p1_launcher.py               # Scheduler -> launcher -> Runtime -> Vault -> downstream
-python3 v1/p2_gateway.py                # through the background gateway
+python3 v1/p2_use_via_gateway.py        # use: Vault token -> background gateway (OBO) -> downstream
+python3 v1/p1_launcher.py               # Scheduler -> launcher -> Runtime -> Vault -> gateway -> downstream
+python3 v1/p2_gateway.py                # gateway mode: read allowed, write denied by Cedar
 ```
 
 The other checks (`p0_v1_identity_paths.py`, `p0_v2_iam.py` after `setup_roles.sh`, `p2_vault_freshness.py`, `p3_revoke.py` with `KC_ADMIN_CMD`, CloudTrail with `setup_trail.sh`) are described in `docs/results-v1.md`.

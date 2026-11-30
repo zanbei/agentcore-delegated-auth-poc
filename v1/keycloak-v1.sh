@@ -9,6 +9,11 @@
 #     client to be in the audience of the subject token.
 #  3. agent-bg access token lifespan 120 s. The gateway rejects inbound tokens with under about a minute of validity left,
 #     so the 60 s used in the first PoC cannot work behind a gateway.
+#  4. agent-bg consents to scope itsm-bg instead of itsm. itsm adds the downstream audience (itsm-api); itsm-bg does not.
+#     So the token kept in the Vault is not accepted by the downstream: only the gateway (audience agent-bg-ex) takes it,
+#     and the OBO exchange there requests scope itsm, which adds itsm-api to the exchanged token. Keycloak's standard
+#     token exchange may add scopes and audiences that the subject token does not have, as long as they are client
+#     scopes of the requesting client (agent-bg-ex has itsm as an optional scope, step 1).
 set -euo pipefail
 : "${BGEX_SECRET:?}"
 KC_CONTAINER=${KC_CONTAINER:-keycloak}
@@ -35,4 +40,11 @@ $K create clients/$BG/protocol-mappers/models -r $R -s name=aud-bg-ex -s protoco
 
 # 3. token lifespan (kcadm update merges this attribute into the existing ones)
 $K update clients/$BG -r $R -s 'attributes."access.token.lifespan"=120'
-echo "agent-bg-ex ready; agent-bg access token lifespan 120 s"
+# 4. background scope without the downstream audience
+$K create client-scopes -r $R -s name=itsm-bg -s protocol=openid-connect \
+  -s 'attributes."include.in.token.scope"=true' -s 'attributes."display.on.consent.screen"=true' \
+  -s 'attributes."consent.screen.text"=Read your ITSM incidents in scheduled tasks' 2>/dev/null || true
+BGS=$($K get client-scopes -r $R --fields id,name | python3 -c 'import sys,json; print([s["id"] for s in json.load(sys.stdin) if s["name"]=="itsm-bg"][0])')
+$K update clients/$BG/optional-client-scopes/$BGS -r $R
+$K delete clients/$BG/optional-client-scopes/$SCOPE -r $R 2>/dev/null || true
+echo "agent-bg-ex ready; agent-bg access token lifespan 120 s; agent-bg scope itsm-bg (no downstream audience)"

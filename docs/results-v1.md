@@ -42,7 +42,7 @@
 
 ## P1 无人值守路径:**成立**
 
-`v1/p1_launcher.py`:EventBridge Scheduler 一次性任务 → launcher Lambda → Runtime → Vault → 下游。
+`v1/p1_launcher.py`:EventBridge Scheduler 一次性任务 → launcher Lambda → Runtime → Vault → 后台网关(OBO)→ 下游。最初测试时 Runtime 直接调下游;`use` 模式改为经网关之后(见 P2)重跑了一遍,四个场景结果相同。
 
 | 场景 | 结果 |
 |---|---|
@@ -63,6 +63,7 @@
 
 结果:
 - 完整链路成立:Vault 令牌(`azp=agent-bg`,`aud` 含 `itsm-api` 和 `agent-bg-ex`)通过网关入站校验,网关用 `agent-bg-ex` 做 OBO 交换,下游看到 alice,`azp=agent-bg-ex`,`aud=itsm-api`,没有 `act`。交互式路径下游看到的是 `azp=agent-app`,所以下游能区分后台调用。
+- **之后的修正:无人值守的 `use` 模式也改为经网关。** 上面这次测试用的是 `gateway` 模式;当时 `use` 模式(launcher 实际调用的模式)仍由 Runtime 直接调用下游 Lambda,而且 Vault 令牌带着 `itsm-api` 受众,下游会直接收下,网关的 `azp` 规则、Cedar 策略和 OBO 交换都被绕过。修正分三处:`agent-bg` 改为申请新范围 `itsm-bg`(没有受众映射器,同意页仍只列这一个范围);`use` 模式把 Vault 令牌发给后台网关调用 `itsm___listMyIncidents`;Runtime 执行角色去掉了对下游 Lambda 的调用权限。`v1/p2_use_via_gateway.py`:Vault 令牌 `aud=agent-bg-ex`、`scope=openid itsm-bg`,不含 `itsm-api`;经网关后下游看到 alice,`azp=agent-bg-ex`,`aud` 含 `itsm-api`,`scope` 含 `itsm`,返回她的工单。Keycloak 的标准令牌交换允许请求方客户端加上主体令牌没有的范围和受众(文档写明默认如此,除非启用 `downscope-assertion-grant-enforcer`),所以交换时请求 `itsm` 就能得到下游受众。下游的 JWT 授权器只收 `aud=itsm-api`,所以 Vault 令牌不能直接调下游;这一条是按配置推出的,没有拿 Vault 令牌单独去调一次下游(令牌不出 Runtime)。
 - `azp` 规则生效:用另一个客户端(`user-cli`)签发的令牌,受众相同、寿命相同,打开规则后被拒绝,关闭规则时同一令牌通过。
 - Cedar 策略(只写一条 permit:`azp` 等于 `agent-bg` 时允许 `itsm___listMyIncidents`,其余默认拒绝)。LOG_ONLY 下两个工具都能调用。ENFORCE 下 `tools/list` 里只剩 `listMyIncidents`,调用 `approveIncident` 返回 `Tool Execution Denied: ... denied by default`,调用 `listMyIncidents` 成功。策略里 `azp` 不匹配时被拒这一条没有单独测(入站的 `azp` 规则已经先拦住了)。
 - 策略动作名只有 `<目标>___<操作>`。把 `tools/list`、`initialize` 写进去,创建策略失败(`Target 'tools/list' does not exist`)。网关自己的角色要有 `GetPolicyEngine`、`AuthorizeAction`、`PartiallyAuthorizeActions`,缺了挂载策略引擎时报错。

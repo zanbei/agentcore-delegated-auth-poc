@@ -218,19 +218,19 @@ python3 poc/bg3lo.py later         # 分别在访问令牌过期后、会话上�
 **v1** 需要上面搭好的 realm、3LO 凭据提供者 `obo-test-bg-3lo` 和 Lambda `obo-test-itsm`。每个脚本开头的注释写明了它需要什么,先读再跑。
 
 ```bash
-# 在 Keycloak 主机上:交换客户端、受众映射器、120 秒的访问令牌
+# 在 Keycloak 主机上:交换客户端、受众映射器、120 秒的访问令牌、agent-bg 改用 itsm-bg 范围
 BGEX_SECRET=... bash v1/keycloak-v1.sh
 bash v1/deploy_downstream_api.sh        # 打印 API 地址:导出 DOWNSTREAM_URL
-bash v1/deploy_auto_runtime.sh          # 打印 agentRuntimeId:导出 AUTO_RUNTIME_ID
+export BGEX_SECRET=... && bash v1/deploy_bg_gateway.sh    # 打印网关 ID 和地址:导出 BG_GATEWAY_ID、GATEWAY_URL
+python3 v1/attach_policy.py LOG_ONLY    # 之后改成 ENFORCE
+bash v1/deploy_auto_runtime.sh          # 需要 GATEWAY_URL;打印 agentRuntimeId:导出 AUTO_RUNTIME_ID
 aws bedrock-agentcore-control update-workload-identity --name "$AUTO_RUNTIME_ID" \
   --allowed-resource-oauth2-return-urls "$KC_ISSUER/.well-known/openid-configuration"
 bash v1/deploy_launcher.sh
-export BGEX_SECRET=... && bash v1/deploy_bg_gateway.sh    # 打印网关 ID 和地址:导出 BG_GATEWAY_ID
-python3 v1/attach_policy.py LOG_ONLY    # 之后改成 ENFORCE
-GATEWAY_URL=<网关地址> bash v1/deploy_auto_runtime.sh      # 重跑一次,让 Runtime 知道网关地址
 python3 v1/p0_v2_runtime_grant.py       # 经 Runtime 授予(有浏览器步骤),再使用
-python3 v1/p1_launcher.py               # Scheduler -> launcher -> Runtime -> Vault -> 下游
-python3 v1/p2_gateway.py                # 经后台网关
+python3 v1/p2_use_via_gateway.py        # use:Vault 令牌 -> 后台网关(OBO)-> 下游
+python3 v1/p1_launcher.py               # Scheduler -> launcher -> Runtime -> Vault -> 网关 -> 下游
+python3 v1/p2_gateway.py                # gateway 模式:读放行,写被 Cedar 拒绝
 ```
 
 其余检查(`p0_v1_identity_paths.py`、先跑 `setup_roles.sh` 的 `p0_v2_iam.py`、`p2_vault_freshness.py`、需要 `KC_ADMIN_CMD` 的 `p3_revoke.py`、用 `setup_trail.sh` 开的 CloudTrail)见 `docs/results-v1.md`。
