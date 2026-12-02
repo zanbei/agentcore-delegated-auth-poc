@@ -23,4 +23,14 @@ if [ "$API_ID" = "None" ] || [ -z "$API_ID" ]; then
   aws lambda add-permission --function-name "$FN" --statement-id obo-test-v1-apigw --action lambda:InvokeFunction \
     --principal apigateway.amazonaws.com --source-arn "arn:aws:execute-api:${AWS_REGION}:${AWS_ACCOUNT_ID}:${API_ID}/*/*" >/dev/null
 fi
+# Two more read routes (one per user in the background-gateway policy). Added idempotently, also to an existing API.
+AUTH_ID=$(aws apigatewayv2 get-authorizers --api-id "$API_ID" --query "Items[?Name=='keycloak'].AuthorizerId | [0]" --output text)
+INT_ID=$(aws apigatewayv2 get-integrations --api-id "$API_ID" --query "Items[?IntegrationUri=='${FN_ARN}'].IntegrationId | [0]" --output text)
+for R in "GET /changes" "GET /assets"; do
+  EXISTS=$(aws apigatewayv2 get-routes --api-id "$API_ID" --query "Items[?RouteKey=='${R}'].RouteId | [0]" --output text)
+  if [ "$EXISTS" = "None" ] || [ -z "$EXISTS" ]; then
+    aws apigatewayv2 create-route --api-id "$API_ID" --route-key "$R" --target "integrations/${INT_ID}" \
+      --authorization-type JWT --authorizer-id "$AUTH_ID" >/dev/null
+  fi
+done
 echo "api_id=${API_ID} url=https://${API_ID}.execute-api.${AWS_REGION}.amazonaws.com"

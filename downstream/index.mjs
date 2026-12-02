@@ -8,6 +8,9 @@ const INCIDENTS = {
   alice: [{ number: 'INC0001', short_description: 'Alice laptop VPN broken' }],
   bob: [{ number: 'INC0002', short_description: 'Bob payroll access request' }],
 };
+// Two more read methods, so the background-gateway policy can grant a different one to each user (v1, P2).
+const CHANGES = [{ number: 'CHG0001', short_description: 'Rotate VPN certificates' }];
+const ASSETS = [{ tag: 'AST0001', name: 'Payroll server' }];
 
 // Prefer keys pinned in config so the function needs no outbound network access.
 let jwks = process.env.JWKS_JSON ? JSON.parse(process.env.JWKS_JSON).keys : undefined;
@@ -65,5 +68,7 @@ export const handler = async (event) => {
     console.log(JSON.stringify({ approved: approve[1], by: seen.preferred_username, azp: seen.azp }));
     return reply(200, { approved: approve[1], caller: seen });
   }
+  if (method === 'GET' && path === '/changes') return reply(200, { caller: seen, changes: CHANGES });
+  if (method === 'GET' && path === '/assets') return reply(200, { caller: seen, assets: ASSETS });
   return reply(200, { caller: seen, incidents: INCIDENTS[c.preferred_username] ?? [] });
 };

@@ -159,7 +159,8 @@ poc/          kc_check.py   manual Keycloak token exchange and direct downstream
                             v1/lib.py imports its helpers
               bg_test.py    "no user token" scenarios against the OBO gateway (E1-E4)
               cdp_login.mjs drives a Chrome (CDP) through login + consent
-downstream/   index.mjs     mock ITSM API (Lambda): verifies JWT iss/exp/aud/signature, returns the caller's data
+downstream/   index.mjs     mock ITSM API (Lambda): verifies JWT iss/exp/aud/signature, returns the caller's data;
+                            GET /incidents, GET /changes, GET /assets, POST /incidents/{id}/approve
 scripts/      keycloak-setup.sh, cleanup.sh   (PoC 1 and the baseline; v1 builds on the same realm)
 v1/           auto_agent/main.py   agent code inside the automation Runtime (connect, complete, use, gateway, probe)
               launcher/handler.py  launcher Lambda: checks the registry, invokes the Runtime with runtimeUserId
@@ -207,6 +208,7 @@ python3 v1/p0_v2_runtime_grant.py       # grant through the Runtime (browser ste
 python3 v1/p2_use_via_gateway.py        # use: Vault token -> background gateway (OBO) -> downstream
 python3 v1/p1_launcher.py               # Scheduler -> launcher -> Runtime -> Vault -> gateway -> downstream
 python3 v1/p2_gateway.py                # gateway mode: read allowed, write denied by Cedar
+python3 v1/p2_per_user.py --grant      # per user: alice may call listChanges, bob listAssets, nobody approve
 ```
 
 The other checks (`p0_v1_identity_paths.py`, `p0_v2_iam.py` after `setup_roles.sh`, `p2_vault_freshness.py`, `p3_revoke.py` with `KC_ADMIN_CMD`, CloudTrail with `setup_trail.sh`) are described in `docs/results-v1.md`.
@@ -232,7 +234,7 @@ The other checks (`p0_v1_identity_paths.py`, `p0_v2_iam.py` after `setup_roles.s
 - Invoking with `runtimeUserId` needs both `InvokeAgentRuntime` and `InvokeAgentRuntimeForUser`. No principal needs `GetWorkloadAccessTokenForUserId`.
 - CloudTrail data events for `InvokeAgentRuntime` carry `runtimeSessionId` but not `runtimeUserId`. The launcher puts a hash of the user into the session id and writes a run record.
 - Scheduler, launcher, Runtime, Vault and downstream work end to end. An expired, never-granted or disabled grant does not reach the downstream.
-- Background gateway: the `azp` rule rejects another client's token; a separate exchange client makes the downstream see another `azp`; with Cedar in ENFORCE only the read tool is listed and callable.
+- Background gateway: the `azp` rule rejects another client's token; a separate exchange client makes the downstream see another `azp`; with Cedar in ENFORCE only the permitted tools are listed and callable. Per-user tool scope works offline: matched on the Vault token's `sub` (it has no `preferred_username`), alice may call only `listChanges` and bob only `listAssets` besides `listMyIncidents`; `approveIncident` is denied for both.
 - The gateway rejects inbound tokens with under about a minute of validity left, so a 60 s access token cannot be used behind it and 120 s works. The Vault refreshes at about a minute left, and the last minute of an IdP session is unusable.
 - Revocation (ending the session, or deleting the consent) works. The Vault keeps serving its cached token until about a minute is left, so the window is up to about a minute; tokens already issued stay valid until `exp`.
 - By the documentation (not tested): Harness and the Gateway 3LO targets and consent portal need a JWT at inbound, so no managed component fetches a user's token while the user is absent.

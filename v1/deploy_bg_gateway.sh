@@ -49,6 +49,8 @@ op = lambda oid, summ, params=None: {"operationId": oid, "summary": summ, **({"p
      "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"type": "object"}}}}}}
 print(json.dumps({"openapi": "3.0.1", "info": {"title": "Mock ITSM API", "version": "1.0"}, "servers": [{"url": "${DOWNSTREAM_URL}"}],
   "paths": {"/incidents": {"get": op("listMyIncidents", "List incidents visible to the calling user")},
+            "/changes": {"get": op("listChanges", "List change requests (read)")},
+            "/assets": {"get": op("listAssets", "List configuration assets (read)")},
             "/incidents/{id}/approve": {"post": op("approveIncident", "Approve an incident (write)",
                [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}])}}}))
 EOF
@@ -62,11 +64,13 @@ creds = [{"credentialProviderType": "OAUTH", "credentialProvider": {"oauthCreden
     "customParameters": {"subject_token_type": "urn:ietf:params:oauth:token-type:access_token"}}}}]
 ex = subprocess.run(["aws", "bedrock-agentcore-control", "list-gateway-targets", "--gateway-identifier", gw, "--query",
                      "items[?name=='itsm'].targetId | [0]", "--output", "text"], capture_output=True, text=True).stdout.strip()
+common = ["--gateway-identifier", gw, "--name", "itsm", "--target-configuration", json.dumps(cfg),
+          "--credential-provider-configurations", json.dumps(creds), "--query", "[targetId,status]", "--output", "text"]
 if ex and ex != "None":
-    print("target exists:", ex); sys.exit()
-r = subprocess.run(["aws", "bedrock-agentcore-control", "create-gateway-target", "--gateway-identifier", gw, "--name", "itsm",
-                    "--target-configuration", json.dumps(cfg), "--credential-provider-configurations", json.dumps(creds),
-                    "--query", "[targetId,status]", "--output", "text"], capture_output=True, text=True)
+    # update in place, so a changed spec (new operations) reaches an existing target
+    r = subprocess.run(["aws", "bedrock-agentcore-control", "update-gateway-target", "--target-id", ex, *common], capture_output=True, text=True)
+else:
+    r = subprocess.run(["aws", "bedrock-agentcore-control", "create-gateway-target", *common], capture_output=True, text=True)
 print(r.stdout.strip() or r.stderr.strip()[-400:])
 EOF
 aws bedrock-agentcore-control get-gateway --gateway-identifier "$GW_ID" --query '{url:gatewayUrl,id:gatewayId}' --output json

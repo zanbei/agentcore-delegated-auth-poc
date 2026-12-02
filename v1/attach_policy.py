@@ -1,4 +1,6 @@
-"""Cedar policy for the background gateway: default deny, permit only the read tool for the background client.
+"""Cedar policies for the background gateway: default deny. For the background client, everyone may call
+listMyIncidents, only alice may call listChanges, only bob may call listAssets (matched on the token's sub), and
+nobody may call approveIncident.
 Usage: python3 attach_policy.py LOG_ONLY|ENFORCE|DETACH
 Policies are permit-only on purpose: a forbid that reads a missing claim tag is skipped and blocks nothing,
 while a skipped permit grants nothing, so default deny still holds. Every claim is guarded with hasTag.
@@ -60,26 +62,40 @@ for _ in range(40):
     if cli("get-policy-engine", "--policy-engine-id", eid).get("status") == "ACTIVE":
         break
     time.sleep(3)
-STATEMENT = f'''permit(
+def permit(tool, extra=""):
+    return f'''permit(
   principal is AgentCore::OAuthUser,
-  action == AgentCore::Action::"itsm___listMyIncidents",
+  action == AgentCore::Action::"itsm___{tool}",
   resource == AgentCore::Gateway::"{gw['gatewayArn']}"
 ) when {{
-  principal.hasTag("azp") && principal.getTag("azp") == "agent-bg"
+  principal.hasTag("azp") && principal.getTag("azp") == "agent-bg"{extra}
 }};'''
-existing = {p["name"]: p for p in cli("list-policies", "--policy-engine-id", eid).get("policies", [])}
-old = existing.get("permit_read_for_background_client")
-if old and old["status"] != "ACTIVE":
-    cli("delete-policy", "--policy-engine-id", eid, "--policy-id", old["policyId"])
-    for _ in range(20):
-        time.sleep(3)
-        if "permit_read_for_background_client" not in {p["name"] for p in cli("list-policies", "--policy-engine-id", eid).get("policies", [])}:
-            break
-    existing = {}
-if "permit_read_for_background_client" not in existing:
-    out = cli("create-policy", "--policy-engine-id", eid, "--name", "permit_read_for_background_client",
-              "--definition", json.dumps({"cedar": {"statement": STATEMENT}}))
-    print("policy created:", out.get("status"), out.get("statusReasons"))
+def for_user(name):
+    # The Vault token carries sub but not preferred_username, so match the user's Keycloak subject.
+    sub = lib.user(name)[2]
+    return f' &&\n  principal.hasTag("sub") && principal.getTag("sub") == "{sub}"'
+# Every background user may read their own incidents; each user gets one more read method; nobody may approve.
+POLICIES = {
+    "permit_read_for_background_client": permit("listMyIncidents"),
+    "permit_list_changes_for_alice": permit("listChanges", for_user("alice")),
+    "permit_list_assets_for_bob": permit("listAssets", for_user("bob")),
+}
+def policies():
+    return {p["name"]: p for p in cli("list-policies", "--policy-engine-id", eid).get("policies", [])}
+existing = policies()
+for name, statement in POLICIES.items():
+    old = existing.get(name)
+    if old and old["status"] != "ACTIVE":
+        cli("delete-policy", "--policy-engine-id", eid, "--policy-id", old["policyId"])
+        for _ in range(20):
+            time.sleep(3)
+            if name not in policies():
+                break
+        old = None
+    if not old:
+        out = cli("create-policy", "--policy-engine-id", eid, "--name", name,
+                  "--definition", json.dumps({"cedar": {"statement": statement}}))
+        print("policy created:", name, out.get("status"), out.get("statusReasons"))
 for _ in range(30):
     ps = cli("list-policies", "--policy-engine-id", eid).get("policies", [])
     st = {p["name"]: p["status"] for p in ps}

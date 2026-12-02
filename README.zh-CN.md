@@ -159,7 +159,8 @@ poc/          kc_check.py   手工做 Keycloak 令牌交换,并直接检查下�
                             v1/lib.py 引用了它的辅助函数
               bg_test.py    OBO 网关上"没有用户令牌"的场景(E1–E4)
               cdp_login.mjs 用 Chrome(CDP)完成登录与同意页
-downstream/   index.mjs     模拟 ITSM API(Lambda):校验 JWT 的 iss / exp / aud / 签名,只返回调用者自己的数据
+downstream/   index.mjs     模拟 ITSM API(Lambda):校验 JWT 的 iss / exp / aud / 签名,只返回调用者自己的数据;
+                            GET /incidents、GET /changes、GET /assets、POST /incidents/{id}/approve
 scripts/      keycloak-setup.sh、cleanup.sh(PoC 1 和基线;v1 建在同一个 realm 上)
 v1/           auto_agent/main.py   自动任务 Runtime 里的 agent 代码(connect、complete、use、gateway、probe)
               launcher/handler.py  launcher Lambda:查登记表,用 runtimeUserId 调用 Runtime
@@ -207,6 +208,7 @@ python3 v1/p0_v2_runtime_grant.py       # 经 Runtime 授予(有浏览器步骤)
 python3 v1/p2_use_via_gateway.py        # use:Vault 令牌 -> 后台网关(OBO)-> 下游
 python3 v1/p1_launcher.py               # Scheduler -> launcher -> Runtime -> Vault -> 网关 -> 下游
 python3 v1/p2_gateway.py                # gateway 模式:读放行,写被 Cedar 拒绝
+python3 v1/p2_per_user.py --grant      # 按用户:alice 可调 listChanges,bob 可调 listAssets,都不能审批
 ```
 
 其余检查(`p0_v1_identity_paths.py`、先跑 `setup_roles.sh` 的 `p0_v2_iam.py`、`p2_vault_freshness.py`、需要 `KC_ADMIN_CMD` 的 `p3_revoke.py`、用 `setup_trail.sh` 开的 CloudTrail)见 `docs/results-v1.md`。
@@ -232,7 +234,7 @@ python3 v1/p2_gateway.py                # gateway 模式:读放行,写被 Cedar 
 - 带 `runtimeUserId` 调用需要同时有 `InvokeAgentRuntime` 和 `InvokeAgentRuntimeForUser`。没有主体需要 `GetWorkloadAccessTokenForUserId`。
 - `InvokeAgentRuntime` 的 CloudTrail 数据事件有 `runtimeSessionId`,没有 `runtimeUserId`。launcher 把用户的哈希放进会话 ID,并写一条运行记录。
 - Scheduler、launcher、Runtime、Vault、下游整条链路跑通。授权过期、从未授权、已关闭时都不会调用下游。
-- 后台网关:`azp` 规则会拒绝另一个客户端的令牌;独立的交换客户端让下游看到不同的 `azp`;Cedar 在 ENFORCE 下只列出并放行读工具。
+- 后台网关:`azp` 规则会拒绝另一个客户端的令牌;独立的交换客户端让下游看到不同的 `azp`;Cedar 在 ENFORCE 下只列出并放行被允许的工具。离线场景下可以按用户限定工具:策略匹配 Vault 令牌的 `sub`(令牌里没有 `preferred_username`),除 `listMyIncidents` 外 alice 只能调 `listChanges`,bob 只能调 `listAssets`,两人都不能调 `approveIncident`。
 - 网关入站会拒绝剩余有效期不足约一分钟的令牌,所以 60 秒的访问令牌在网关后面用不了,120 秒可以。Vault 在剩余约一分钟时刷新,身份提供商会话的最后一分钟不可用。
 - 撤销(结束会话,或删除同意)有效。Vault 一直返回缓存的令牌,直到剩余约一分钟,所以窗口最多约一分钟;已经签发的令牌用到 `exp`。
 - 按文档(没有实测):Harness、Gateway 的 3LO 目标和同意门户都要求入站带 JWT,所以用户不在场时没有托管组件能取用户的令牌。
