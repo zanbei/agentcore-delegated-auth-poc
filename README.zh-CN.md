@@ -14,51 +14,12 @@
 
 ## v1 架构
 
-```mermaid
-flowchart TB
-    subgraph usr["用户在场(一次)"]
-        U["用户"]
-        CON["授权入口<br/>(测试里由脚本代替)"]
-    end
-    IDP[("身份提供商<br/>Keycloak")]
-    subgraph ctl["你账号里的控制面"]
-        SCH["EventBridge Scheduler"]
-        LA["launcher<br/>Lambda"]
-        REG[("登记表<br/>DynamoDB")]
-    end
-    subgraph ac["Amazon Bedrock AgentCore"]
-        RT["自动任务 Runtime<br/>IAM 入站"]
-        ID["Identity<br/>Token Vault"]
-        GW["后台 Gateway<br/>azp 规则 + Cedar 策略"]
-    end
-    D["下游 API<br/>JWT 授权器 + Lambda"]
-    U --> CON
-    CON -->|"① 连接、完成<br/>(带 runtimeUserId)"| RT
-    U -->|"② 登录并同意"| IDP
-    IDP -->|"③ 授权码"| ID
-    SCH --> LA
-    LA <-->|"读授权和任务"| REG
-    LA -->|"④ 以用户身份调用<br/>(runtimeUserId)"| RT
-    RT -->|"⑤ 取用户的令牌"| ID
-    RT -->|"⑥ 令牌作为入站令牌"| GW
-    GW -->|"⑦ OBO 令牌交换"| ID
-    ID <-->|"刷新、交换"| IDP
-    GW -->|"⑧ 只发给下游的令牌"| D
-    classDef agentcore fill:#fff7eb,stroke:#ff9900,stroke-width:2px,color:#0f1b2d
-    classDef idp fill:#eef4ff,stroke:#2563eb,color:#0f1b2d
-    classDef app fill:#ffffff,stroke:#94a3b8,color:#0f1b2d
-    classDef down fill:#ecfdf3,stroke:#15803d,color:#0f1b2d
-    class RT,ID,GW agentcore
-    class IDP idp
-    class U,CON,SCH,LA,REG app
-    class D down
-    style ac fill:#fff3e0,stroke:#ff9900,stroke-width:2px,color:#7a4a00
-    style usr fill:#f8fafc,stroke:#94a3b8,color:#334155
-    style ctl fill:#f8fafc,stroke:#94a3b8,color:#334155
-```
+[![v1 架构](docs/v1-architecture.zh-CN.png)](docs/v1-architecture.zh-CN.svg)
 
-- **授予(用户在场,一次)。** 授权入口带 `runtimeUserId` 调用 Runtime(先连接,再完成),由 Runtime 去调 Identity。原因是调用方不能为 Runtime 的托管工作负载身份取工作负载令牌,而且 Vault 条目按工作负载身份分开。
-- **使用(用户不在场)。** Scheduler、launcher(查登记表)、Runtime(读 Vault)、后台网关(`azp` 规则、用独立客户端做 OBO 交换、Cedar 默认拒绝)、下游。没有任何主体持有 `GetWorkloadAccessTokenForUserId`。
+蓝色虚线 ①–④ 是授予(用户在场,一次),黄色实线 A–G 是无人值守的运行,红色是 AgentCore 的功能。源文件:`docs/v1-architecture.zh-CN.drawio`(用 draw.io 打开)。
+
+- **授予(用户在场,一次,①–④)。** 授权入口带 `runtimeUserId` 调用 Runtime(① 连接,④ 完成,中间的 ② ③ 是登录和同意),由 Runtime 去调 Identity。原因是调用方不能为 Runtime 的托管工作负载身份取工作负载令牌,而且 Vault 条目按工作负载身份分开。
+- **使用(用户不在场,A–G)。** Scheduler、launcher(查登记表)、Runtime(读 Vault)、后台网关(`azp` 规则、用独立客户端做 OBO 交换、Cedar 默认拒绝)、下游。Vault 令牌的受众只有交换客户端,下游不收它,Runtime 对下游也没有权限,所以每次调用都经过网关。没有任何主体持有 `GetWorkloadAccessTokenForUserId`。
 - **为什么有一段自建代码。** 只有 launcher 和 Runtime 里一小段固定的 agent。按文档,Harness、Gateway 的 3LO 目标和同意门户都要求入站带 JWT,所以用户不在场时没有托管组件能取用户的令牌。
 
 ## PoC 1 和 2 的架构
@@ -195,7 +156,8 @@ v1/           auto_agent/main.py   自动任务 Runtime 里的 agent 代码(conn
               p0_*.py p1_*.py p2_*.py p3_*.py   对应 docs/results-v1.md 的各项检查
               lib.py rt.py gw_authorizer.py gw_direct.py   辅助脚本
 docs/         setup.md、results.md(PoC 1 和 2,英文),design.zh-CN.md 和 results-v1.md(v1,中文),
-              architecture-aws.svg / .png(前两个 PoC 的部署图)
+              architecture-aws.svg / .png(前两个 PoC 的部署图),
+              v1-architecture.en / .zh-CN(.drawio 源文件、.svg、.png)
 LICENSE       MIT-0
 ```
 

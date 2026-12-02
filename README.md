@@ -14,51 +14,12 @@ Status: experimental. Not production code. License: MIT-0 (see `LICENSE`). Every
 
 ## v1 architecture
 
-```mermaid
-flowchart TB
-    subgraph usr["User present (once)"]
-        U["User"]
-        CON["Consent entry<br/>(a script in the tests)"]
-    end
-    IDP[("Identity provider<br/>Keycloak")]
-    subgraph ctl["Your account"]
-        SCH["EventBridge Scheduler"]
-        LA["launcher<br/>Lambda"]
-        REG[("Registry<br/>DynamoDB")]
-    end
-    subgraph ac["Amazon Bedrock AgentCore"]
-        RT["Automation Runtime<br/>IAM inbound"]
-        ID["Identity<br/>Token Vault"]
-        GW["Background Gateway<br/>azp rule + Cedar policy"]
-    end
-    D["Downstream API<br/>JWT authorizer + Lambda"]
-    U --> CON
-    CON -->|"① connect, complete<br/>(with runtimeUserId)"| RT
-    U -->|"② log in and consent"| IDP
-    IDP -->|"③ authorization code"| ID
-    SCH --> LA
-    LA <-->|"read grant and task"| REG
-    LA -->|"④ invoke as the user<br/>(runtimeUserId)"| RT
-    RT -->|"⑤ read the user's token"| ID
-    RT -->|"⑥ token as the inbound token"| GW
-    GW -->|"⑦ OBO token exchange"| ID
-    ID <-->|"refresh, exchange"| IDP
-    GW -->|"⑧ token for the downstream only"| D
-    classDef agentcore fill:#fff7eb,stroke:#ff9900,stroke-width:2px,color:#0f1b2d
-    classDef idp fill:#eef4ff,stroke:#2563eb,color:#0f1b2d
-    classDef app fill:#ffffff,stroke:#94a3b8,color:#0f1b2d
-    classDef down fill:#ecfdf3,stroke:#15803d,color:#0f1b2d
-    class RT,ID,GW agentcore
-    class IDP idp
-    class U,CON,SCH,LA,REG app
-    class D down
-    style ac fill:#fff3e0,stroke:#ff9900,stroke-width:2px,color:#7a4a00
-    style usr fill:#f8fafc,stroke:#94a3b8,color:#334155
-    style ctl fill:#f8fafc,stroke:#94a3b8,color:#334155
-```
+[![v1 architecture](docs/v1-architecture.en.png)](docs/v1-architecture.en.svg)
 
-- **Grant (user present, once).** The consent entry invokes the Runtime with `runtimeUserId` (connect, then complete). The Runtime calls Identity, because a caller cannot ask for a workload token for a Runtime's managed workload identity, and Vault entries are per workload identity.
-- **Use (user absent).** Scheduler, launcher (checks the registry), Runtime (reads the Vault), background gateway (`azp` rule, OBO exchange with its own client, Cedar default deny), downstream. No principal holds `GetWorkloadAccessTokenForUserId`.
+Blue dashed ①–④ = grant, user present once. Yellow solid A–G = unattended run. Red = AgentCore features. Source: `docs/v1-architecture.en.drawio` (open in draw.io).
+
+- **Grant (user present, once, ①–④).** The consent entry invokes the Runtime with `runtimeUserId` (① connect, ④ complete; ② and ③ are the login and consent in between). The Runtime calls Identity, because a caller cannot ask for a workload token for a Runtime's managed workload identity, and Vault entries are per workload identity.
+- **Use (user absent, A–G).** Scheduler, launcher (checks the registry), Runtime (reads the Vault), background gateway (`azp` rule, OBO exchange with its own client, Cedar default deny), downstream. The Vault token's audience is the exchange client only, so the downstream does not accept it and the Runtime has no permission on the downstream: every call goes through the gateway. No principal holds `GetWorkloadAccessTokenForUserId`.
 - **Why some code is self-built.** Only the launcher and a small fixed agent inside the Runtime. By the documentation, Harness and the Gateway 3LO targets and consent portal need a JWT at inbound, so no managed component fetches a user's token while the user is absent.
 
 ## Architecture of PoC 1 and 2
@@ -195,7 +156,8 @@ v1/           auto_agent/main.py   agent code inside the automation Runtime (con
               p0_*.py p1_*.py p2_*.py p3_*.py   the checks behind docs/results-v1.md
               lib.py rt.py gw_authorizer.py gw_direct.py   helpers
 docs/         setup.md, results.md (PoC 1 and 2, English), design.zh-CN.md and results-v1.md (v1, Chinese),
-              architecture-aws.svg / .png (deployment of the first two PoCs)
+              architecture-aws.svg / .png (deployment of the first two PoCs),
+              v1-architecture.en / .zh-CN (.drawio source, .svg, .png)
 LICENSE       MIT-0
 ```
 
