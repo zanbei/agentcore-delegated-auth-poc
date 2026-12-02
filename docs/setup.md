@@ -15,7 +15,7 @@ Then run `scripts/keycloak-setup.sh` on the host. It creates:
 | `user-cli` | stands in for the app's login; audience mapper adds `agent-app` |
 | `agent-app` | PoC 1 agent; confidential; standard token exchange enabled |
 | `itsm-api` | downstream resource server (audience only) |
-| `agent-bg` | PoC 2 background client; consent required, `fullScopeAllowed=false`, access token 60 s, session cap 300 s |
+| `agent-bg` | background client (the baseline and v1); consent required, `fullScopeAllowed=false`, access token 60 s, session cap 300 s |
 
 and scope `itsm` (adds `aud=itsm-api` and `preferred_username`), users `alice` and `bob`.
 
@@ -23,7 +23,7 @@ and scope `itsm` (adds `aud=itsm-api` and `preferred_username`), users `alice` a
 
 `downstream/index.mjs`: a Lambda (Node 22) that verifies RS256 signature, `iss`, `exp` and `aud=itsm-api` itself and returns the caller's incidents. Environment: `ISSUER` and `JWKS_JSON` (the realm's signing keys, pinned so the function needs no outbound network).
 
-Do not give it a public function URL with `AuthType NONE`. That was tried first; an account-level control removed the public invoke permission within hours. The PoC finally had no public endpoint: PoC 2 invokes it with `lambda:Invoke`.
+Do not give it a public function URL with `AuthType NONE`. That was tried first; an account-level control removed the public invoke permission within hours. The PoC finally had no public endpoint: The baseline invokes it with `lambda:Invoke`; v1 reaches it only through the background gateway and a token-gated HTTP API (`v1/deploy_downstream_api.sh`).
 
 ## 3. PoC 1: OBO through the gateway
 
@@ -51,7 +51,7 @@ Gateway service role needs, scoped to the account's `workload-identity-directory
 
 When writing the policy from a shell, avoid `$VAR:token-vault`; in zsh `:t` is a history modifier and silently truncates the ARN.
 
-## 4. PoC 2: 3LO + Token Vault
+## 4. 3LO + Token Vault (needed by v1; also the baseline, formerly PoC 2)
 
 ```bash
 aws bedrock-agentcore-control create-oauth2-credential-provider --cli-input-json '{

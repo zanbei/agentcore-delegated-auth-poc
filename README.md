@@ -2,31 +2,25 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Proofs of concept for letting an agent act for a user on Amazon Bedrock AgentCore, whether or not the user is present:
+Proofs of concept for letting an agent act for a user on Amazon Bedrock AgentCore. The downstream needs to know different things depending on who acts and whether the user is present:
 
-1. **PoC 1, user present: OBO token exchange.** An agent calls a downstream API through AgentCore Gateway. The gateway exchanges the user's token for a downstream token on every request, so the downstream sees the real user.
-2. **PoC 2, user absent: 3LO + Token Vault.** The user consents once. A scheduler later fetches that user's token from AgentCore Identity's Token Vault with no user session, under a hard expiry the identity provider controls.
-3. **v1, the unattended path on AgentCore Runtime.** EventBridge Scheduler triggers a launcher that checks a registry and invokes an automation Runtime with `runtimeUserId`. The Runtime reads the user's token from the Vault and calls a background gateway with an `azp` rule, its own OBO exchange client and a Cedar policy. Grant, use, revocation and audit were each tested.
+| Case | User present | The downstream needs to know | Covered by |
+|---|---|---|---|
+| The user acts | yes | who the user is | reference; no PoC needed |
+| An agent acts for the user | yes | who the user is, and that an agent is acting | **PoC 1**: OBO token exchange through AgentCore Gateway |
+| An agent runs a background task | no | whom the task is for, and that it is a background task | **v1**: Scheduler, launcher, AgentCore Runtime, Token Vault, background gateway |
 
-The second PoC simulates a pattern from workspace platforms: a per-user authentication anchor, session forwarding to workspaces, and a server-held refresh credential that lets unattended automations run until a hard expiry. This repo maps that pattern onto AgentCore and measures where it holds and where it leaks.
+The **baseline** for v1 (called PoC 2 in earlier versions of this repo) is the first, naive unattended setup: a scheduler role fetches the user's token from the Token Vault itself and calls the downstream directly. It proved that the Vault can "consent once, run later" under a hard expiry the identity provider controls, and it measured what is wrong with letting a caller fetch tokens. v1 fixes those points. Its code and resources are still used by v1.
+
+In all three cases the downstream tells them apart by the token's `sub` and `azp` only: Keycloak's standard token exchange writes no `act` claim.
+
+The user-absent path simulates a pattern from workspace platforms: a per-user authentication anchor, session forwarding to workspaces, and a server-held refresh credential that lets unattended automations run until a hard expiry. This repo maps that pattern onto AgentCore and measures where it holds and where it leaks.
 
 Status: experimental. Not production code. License: MIT-0 (see `LICENSE`). Everything was run in one account and one region (us-west-2) with Keycloak as the identity provider, and most checks were run once: read the numbers as measurements, not benchmarks. The v1 design and results are written in Chinese: `docs/design.zh-CN.md` and `docs/results-v1.md`. The design contains items that were not built; the results file says what was tested.
 
-## v1 architecture
+## User present: PoC 1
 
-[![v1 architecture](docs/v1-architecture.en.png)](docs/v1-architecture.en.svg)
-
-Blue dashed ①–④ = grant, user present once. Yellow solid A–G = unattended run. Red = AgentCore features. Source: `docs/v1-architecture.en.drawio` (open in draw.io).
-
-- **Grant (user present, once, ①–④).** The consent entry invokes the Runtime with `runtimeUserId` (① connect, ④ complete; ② and ③ are the login and consent in between). The Runtime calls Identity, because a caller cannot ask for a workload token for a Runtime's managed workload identity, and Vault entries are per workload identity.
-- **Use (user absent, A–G).** Scheduler, launcher (checks the registry), Runtime (reads the Vault), background gateway (`azp` rule, OBO exchange with its own client, Cedar default deny), downstream. The Vault token's audience is the exchange client only, so the downstream does not accept it and the Runtime has no permission on the downstream: every call goes through the gateway. No principal holds `GetWorkloadAccessTokenForUserId`.
-- **Why some code is self-built.** Only the launcher and a small fixed agent inside the Runtime. By the documentation, Harness and the Gateway 3LO targets and consent portal need a JWT at inbound, so no managed component fetches a user's token while the user is absent.
-
-## Architecture of PoC 1 and 2
-
-Orange = an AgentCore feature; the thick orange path is OBO (the groups are the AgentCore services). Blue = external identity provider. Green = downstream. Red dashed = the trust-critical caller and the audit gap. ◆ = an AgentCore API call.
-
-**PoC 1: user present, OBO through the gateway**
+Orange = an AgentCore feature; the thick orange path is OBO (the groups are the AgentCore services). Blue = external identity provider. Green = downstream. ◆ = an AgentCore API call.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 18, "rankSpacing": 28, "padding": 8}, "themeVariables": {"fontSize": "13px"}}}%%
@@ -55,7 +49,21 @@ flowchart LR
     class D down
 ```
 
-**PoC 2: user absent, 3LO + Token Vault**
+**Where OBO is.** The gateway's outbound OAuth asks AgentCore Identity for a token (①), Identity exchanges the user's token at the IdP (RFC 8693, ②), and the downstream receives a token for itself that still carries the user's `sub` (③). The downstream sees `azp=agent-app`, which tells it an agent is acting. OBO needs a live user token as `subject_token`, so on its own it cannot serve a user who is absent.
+
+## User absent: v1
+
+[![v1 architecture](docs/v1-architecture.en.png)](docs/v1-architecture.en.svg)
+
+Blue dashed ①–④ = grant, user present once. Yellow solid A–G = unattended run. Red = AgentCore features. Source: `docs/v1-architecture.en.drawio` (open in draw.io).
+
+- **Grant (user present, once, ①–④).** The consent entry invokes the Runtime with `runtimeUserId` (① connect, ④ complete; ② and ③ are the login and consent in between). The Runtime calls Identity, because a caller cannot ask for a workload token for a Runtime's managed workload identity, and Vault entries are per workload identity.
+- **Use (user absent, A–G).** Scheduler, launcher (checks the registry), Runtime (reads the Vault), background gateway (`azp` rule, OBO exchange with its own client, Cedar default deny), downstream. The Vault token's audience is the exchange client only, so the downstream does not accept it and the Runtime has no permission on the downstream: every call goes through the gateway. No principal holds `GetWorkloadAccessTokenForUserId`.
+- **Why some code is self-built.** Only the launcher and a small fixed agent inside the Runtime. By the documentation, Harness and the Gateway 3LO targets and consent portal need a JWT at inbound, so no managed component fetches a user's token while the user is absent.
+
+### Baseline: the scheduler fetches the token itself
+
+Red dashed = the trust-critical caller and the audit gap.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 18, "rankSpacing": 28, "padding": 8}, "themeVariables": {"fontSize": "13px"}}}%%
@@ -84,47 +92,50 @@ flowchart LR
     class S risk
 ```
 
-**Where OBO is.** OBO is the thick orange path in PoC 1 only: the gateway's outbound OAuth asks AgentCore Identity for a token (①), Identity exchanges the user's token at the IdP (RFC 8693, ②), and the downstream receives a token for itself that still carries the user's `sub` (③). It needs a live user token as `subject_token`, so it does not exist in PoC 2, where the user is absent. PoC 2 gets its token from a one-time consent (3LO) and the Token Vault instead.
+What the baseline measured (`docs/results.md`, section "PoC 2"), and what v1 changed:
 
-| | PoC 1 | PoC 2 |
+| | Baseline | v1 |
 |---|---|---|
-| Flow | OBO token exchange | 3LO authorization code + Token Vault |
-| Credential provider | `obo-test-keycloak`, with an OBO config | `obo-test-bg-3lo`, no OBO config |
+| Consent once, run later | yes: silent refresh inside the IdP session cap, a new authorization URL after it | same mechanism |
+| Who can fetch a user's token | the scheduler role holds `GetWorkloadAccessTokenForUserId`, which takes an unverified user id: it can fetch any consented user's token | no principal holds it; the launcher can only invoke one Runtime as a user, and the Runtime reads the Vault inside |
+| Audit | CloudTrail records the call, not the user id | the user's hash in `runtimeSessionId` plus a run record in the registry |
+| Path to the downstream | `lambda:Invoke` with the Vault token, no gateway | always through the background gateway: `azp` rule, Cedar policy, OBO exchange |
+| `azp` the downstream sees | `agent-bg` | `agent-bg-ex` (its own exchange client) |
+
+## Comparison and AgentCore features
+
+| | PoC 1 (agent acts, user present) | v1 (background task, user absent) |
+|---|---|---|
+| Flow | OBO token exchange per call | 3LO consent once, Token Vault, then OBO at the background gateway per call |
+| Credential providers | `obo-test-keycloak` (OBO) | `obo-test-bg-3lo` (3LO), `obo-test-v1-bg-ex` (OBO) |
 | Needs a user token at call time | yes, every call | no |
-| Exchange per call | yes | no, the Vault serves a stored token and refreshes it |
-| `azp` the downstream sees | `agent-app` | `agent-bg` |
+| How the user is identified | the user's JWT, verified at the gateway | `runtimeUserId`, from a registry record written while the user was present |
+| `azp` the downstream sees | `agent-app` | `agent-bg-ex` |
 
 AgentCore features used:
 
-| Feature | Service | PoC |
+| Feature | Service | Used in |
 |---|---|---|
-| MCP gateway, inbound `CUSTOM_JWT` authorizer | Gateway | 1 |
-| OpenAPI target with outbound OAuth `TOKEN_EXCHANGE` | Gateway | 1 |
-| OAuth2 credential provider with OBO config (RFC 8693, `actorTokenContent=NONE`) | Identity | 1 |
-| OAuth2 credential provider, 3LO (`USER_FEDERATION`) | Identity | 2 |
-| Workload identity with allowed return URLs | Identity | 2 |
-| Token Vault: tokens per user x agent, silent refresh | Identity | 2 |
-| `GetWorkloadAccessTokenForUserId` | Identity | 2 |
-| `GetResourceOauth2Token` | Identity | 1 (called by the gateway's service role), 2 |
-| `CompleteResourceTokenAuth` | Identity | 2 |
+| MCP gateway, inbound `CUSTOM_JWT` authorizer | Gateway | PoC 1, v1 |
+| OpenAPI target with outbound OAuth `TOKEN_EXCHANGE` | Gateway | PoC 1, v1 |
+| OAuth2 credential provider with OBO config (RFC 8693, `actorTokenContent=NONE`) | Identity | PoC 1, v1 |
+| Inbound custom-claim rule on `azp` | Gateway | v1 |
+| OAuth2 credential provider, 3LO (`USER_FEDERATION`) | Identity | baseline, v1 |
+| Workload identity with allowed return URLs | Identity | baseline, v1 |
+| Token Vault: tokens per user x agent, silent refresh | Identity | baseline, v1 |
+| `GetWorkloadAccessTokenForUserId` | Identity | baseline only |
+| `GetResourceOauth2Token` | Identity | PoC 1 (gateway service role), baseline, v1 (inside the Runtime, and the gateway role) |
+| `CompleteResourceTokenAuth` | Identity | baseline, v1 (inside the Runtime) |
+| Runtime from a code zip, IAM inbound; `runtimeUserId` with `InvokeAgentRuntimeForUser`; the workload token arrives in the `WorkloadAccessToken` header | Runtime | v1 |
+| Policy engine with a Cedar policy (LOG_ONLY, then ENFORCE) | Policy | v1 |
 
-v1 adds these (all measured, see `docs/results-v1.md`):
-
-| Feature | Service |
-|---|---|
-| Runtime from a code zip, IAM inbound; `runtimeUserId` with `InvokeAgentRuntimeForUser`; the workload token arrives in the `WorkloadAccessToken` header | Runtime |
-| `GetResourceOauth2Token` and `CompleteResourceTokenAuth` called from inside the Runtime | Identity |
-| Inbound custom-claim rule on `azp` | Gateway |
-| Outbound OBO with a separate exchange client | Gateway, Identity |
-| Policy engine with a Cedar policy (LOG_ONLY, then ENFORCE) | Policy |
-
-Not AgentCore: Keycloak (issues the tokens, decides consent and the session cap), the IAM roles, the launcher, the registry, the downstream API, CloudTrail. PoC 1 and 2 use no Runtime or Policy. No version uses Memory, Runtime Instances, the consent portal or Harness.
+Not AgentCore: Keycloak (issues the tokens, decides consent and the session cap), the IAM roles, the launcher, the registry, the downstream API, CloudTrail. PoC 1 and the baseline use no Runtime or Policy. Nothing here uses Memory, Runtime Instances, the consent portal or Harness.
 
 **AWS deployment view (us-west-2)**
 
 [![AWS deployment architecture](docs/architecture-aws.png)](docs/architecture-aws.svg)
 
-Everything runs in one account and one region. Keycloak stands in for the enterprise IdP on a single EC2 instance behind CloudFront (its security group admits only CloudFront origin traffic; there is no SSH and administration goes through Systems Manager). The mock downstream is a Lambda with no public endpoint. The gateway target of PoC 1 currently points at an endpoint that was removed, so only PoC 2 runs end to end in this deployment; the picture marks that. Click the image for the vector version. The picture shows the first two PoCs. v1 adds, in the same account and region: an automation Runtime, a launcher Lambda with its EventBridge Scheduler role, a DynamoDB registry, a background gateway with a policy engine, a token-gated HTTP API in front of the same Lambda, and a CloudTrail trail for Runtime data events.
+Everything runs in one account and one region. Keycloak stands in for the enterprise IdP on a single EC2 instance behind CloudFront (its security group admits only CloudFront origin traffic; there is no SSH and administration goes through Systems Manager). The mock downstream is a Lambda with no public endpoint. The gateway target of PoC 1 currently points at an endpoint that was removed, so PoC 1 does not run end to end in this deployment; the picture marks that. Click the image for the vector version. The picture shows PoC 1 and the baseline. v1 adds, in the same account and region: an automation Runtime, a launcher Lambda with its EventBridge Scheduler role, a DynamoDB registry, a background gateway with a policy engine, a token-gated HTTP API in front of the same Lambda, and a CloudTrail trail for Runtime data events.
 
 **Pattern → AgentCore mapping**
 
@@ -132,9 +143,9 @@ Everything runs in one account and one region. Keycloak stands in for the enterp
 |---|---|---|
 | Per-user auth anchor | IdP session + AgentCore workload identity | partly: no long-running per-user broker |
 | Session forwarding to workspaces (user present) | Gateway OBO exchange per request | yes (PoC 1) |
-| Server-held refresh credential | Token Vault, 3LO authorization-code flow | yes (PoC 2, v1) |
-| Hard expiry, re-consent by the user | IdP refresh-token / session lifetime | yes (PoC 2, v1) |
-| Restrict who can use the credential | PoC 2: `ForUserId` only for the scheduler role. v1: no principal holds `ForUserId`; callers need `InvokeAgentRuntime` and `InvokeAgentRuntimeForUser` on one Runtime | yes |
+| Server-held refresh credential | Token Vault, 3LO authorization-code flow | yes (v1; first measured in the baseline) |
+| Hard expiry, re-consent by the user | IdP refresh-token / session lifetime | yes (v1; first measured in the baseline) |
+| Restrict who can use the credential | Baseline: `ForUserId` on the scheduler role. v1: no principal holds `ForUserId`; callers need `InvokeAgentRuntime` and `InvokeAgentRuntimeForUser` on one Runtime | yes |
 | Unattended automations | EventBridge Scheduler, launcher, automation Runtime | yes (v1) |
 | Workspaces (per-user compute) | AgentCore Runtime sessions or Runtime Instances | **no** |
 | Consent UI and grant list | a console in front of the registry | **no** (a script stands in) |
@@ -144,19 +155,20 @@ Everything runs in one account and one region. Keycloak stands in for the enterp
 ```
 poc/          kc_check.py   manual Keycloak token exchange and direct downstream checks
               e2e.py        PoC 1: MCP calls through the gateway as alice and bob
-              bg3lo.py      PoC 2: setup / run / later (3LO consent, scheduler fetch, expiry)
+              bg3lo.py      baseline for v1: setup / run / later (3LO consent, scheduler fetch, expiry);
+                            v1/lib.py imports its helpers
               bg_test.py    "no user token" scenarios against the OBO gateway (E1-E4)
               cdp_login.mjs drives a Chrome (CDP) through login + consent
 downstream/   index.mjs     mock ITSM API (Lambda): verifies JWT iss/exp/aud/signature, returns the caller's data
-scripts/      keycloak-setup.sh, cleanup.sh   (PoC 1 and 2)
+scripts/      keycloak-setup.sh, cleanup.sh   (PoC 1 and the baseline; v1 builds on the same realm)
 v1/           auto_agent/main.py   agent code inside the automation Runtime (connect, complete, use, gateway, probe)
               launcher/handler.py  launcher Lambda: checks the registry, invokes the Runtime with runtimeUserId
               deploy_*.sh          automation Runtime, launcher + registry, background gateway, downstream HTTP API
               setup_roles.sh, setup_trail.sh, keycloak-v1.sh, attach_policy.py
               p0_*.py p1_*.py p2_*.py p3_*.py   the checks behind docs/results-v1.md
               lib.py rt.py gw_authorizer.py gw_direct.py   helpers
-docs/         setup.md, results.md (PoC 1 and 2, English), design.zh-CN.md and results-v1.md (v1, Chinese),
-              architecture-aws.svg / .png (deployment of the first two PoCs),
+docs/         setup.md, results.md (PoC 1 and the baseline, English), design.zh-CN.md and results-v1.md (v1, Chinese),
+              architecture-aws.svg / .png (deployment of PoC 1 and the baseline),
               v1-architecture.en / .zh-CN (.drawio source, .svg, .png)
 LICENSE       MIT-0
 ```
@@ -165,19 +177,21 @@ LICENSE       MIT-0
 
 Prerequisites: an AWS account with AgentCore enabled, AWS CLI v2, Python 3, Node 22+, `uv` and `zip` (v1 bundles boto3 into the Runtime and Lambda packages), a Keycloak 26.2+ reachable over HTTPS (not `localhost`; AgentCore must reach the discovery URL), and Chrome started with `--remote-debugging-port=9222` for the consent step.
 
-**PoC 1 and 2**
+**PoC 1, and the setup v1 builds on**
 
 ```bash
 cp .env.example .env && $EDITOR .env && set -a && . ./.env && set +a
 # follow docs/setup.md to create Keycloak clients, the OAuth2 credential providers,
 # the gateway and target, the workload identity, and the IAM roles
 python3 poc/e2e.py                 # PoC 1
-python3 poc/bg3lo.py setup         # PoC 2: alice consents in the browser
+# baseline (optional; reproduces docs/results.md "PoC 2"). Run it before v1/keycloak-v1.sh:
+# that step moves agent-bg from scope itsm to itsm-bg, after which the baseline's direct call is rejected.
+python3 poc/bg3lo.py setup         # alice consents in the browser
 python3 poc/bg3lo.py run           # scheduler fetches her token; negative tests
 python3 poc/bg3lo.py later         # after the token lifespan, then after the session cap
 ```
 
-**v1** needs the realm, the 3LO credential provider `obo-test-bg-3lo` and the Lambda `obo-test-itsm` from the setup above. Each script starts with a comment that lists what it needs; read it first.
+**v1** needs the realm, the Keycloak client `agent-bg`, the 3LO credential provider `obo-test-bg-3lo` and the Lambda `obo-test-itsm` from `docs/setup.md` (sections 1, 2 and 4). Running the baseline is not required. Each script starts with a comment that lists what it needs; read it first.
 
 ```bash
 # on the Keycloak host: exchange client, audience mapper, 120 s access token, scope itsm-bg for agent-bg
@@ -199,13 +213,16 @@ The other checks (`p0_v1_identity_paths.py`, `p0_v2_iam.py` after `setup_roles.s
 
 ## Findings
 
-**PoC 1 and 2** (`docs/results.md`)
+**PoC 1** (`docs/results.md`)
 
 - OBO works for a present user: the downstream sees the same `sub` with `aud` rewritten, and each user gets only their own data. The agent client never holds the downstream credential.
 - Keycloak's standard token exchange does not write an `act` claim. The downstream can only tell an agent made the call from `azp`. Writing `act` needs Keycloak's preview delegation feature, which requires per-session user consent and so does not fit unattended runs.
 - Without a user token, an agent's own client-credentials token is accepted by the gateway. An inbound restriction has to block it (v1 tested one on `azp`; `allowedClients` was not tested).
+
+**Baseline for v1** (`docs/results.md`, section "PoC 2")
+
 - Token Vault supports "consent once, run later": silent refresh works inside the IdP session limit, and after the limit the Vault returns no token and a new authorization URL.
-- `GetWorkloadAccessTokenForUserId` takes an unverified user id string. Whoever holds that IAM permission can fetch the token of any user who has already consented. In PoC 2 the scheduler holds it; v1 removes the need.
+- `GetWorkloadAccessTokenForUserId` takes an unverified user id string. Whoever holds that IAM permission can fetch the token of any user who has already consented. In the baseline the scheduler holds it; v1 removes the need.
 - CloudTrail records the `ForUserId` call but not the user id passed.
 
 **v1** (`docs/results-v1.md`, Chinese)
@@ -224,7 +241,7 @@ The other checks (`p0_v1_identity_paths.py`, `p0_v2_iam.py` after `setup_roles.s
 ## Security notes
 
 - Secrets (`secrets.env`, `.env`) are git-ignored. Test users use the password grant for convenience; do not do that in production.
-- The first PoCs' mock downstream has no public endpoint and verifies tokens itself. Keycloak runs in `start-dev` mode behind a CDN that blocks the admin paths. Treat both as test scaffolding.
+- The mock downstream of PoC 1 and the baseline has no public endpoint and verifies tokens itself. Keycloak runs in `start-dev` mode behind a CDN that blocks the admin paths. Treat both as test scaffolding.
 - The v1 code (`v1/`) is test scaffolding and is not hardened. The automation Runtime agent keeps test-only modes (`probe`, and a `gateway` mode that takes tool names and arguments from the caller). The Runtime uses the PUBLIC network mode, its execution role uses a name-prefix wildcard on the workload identity and can read the credential provider's client secret, and the v1 downstream is a token-gated public HTTP API. Remove or restrict these before any real use.
 - v1 has no cleanup script yet. Its resources are named `obo-test-v1*` or `obo_test_v1*`; delete them by hand when you are done.
 - Every script creates or changes resources in your own AWS account and identity provider. Read it before you run it, and do not point it at an account you do not own.

@@ -36,6 +36,8 @@ Mitigation for E2: restrict clients on the gateway's inbound authorizer. Not app
 
 ## PoC 2: 3LO + Token Vault (user absent)
 
+This is now the **baseline for v1**: the scheduler fetches the user's token itself and calls the downstream directly. v1 keeps the Vault mechanism measured here and removes the problems found here (who can fetch a token, the audit gap, no gateway on the path); see the README and `docs/results-v1.md`.
+
 Client `agent-bg`: consent required, only scope `itsm`, access token 60 s, IdP session cap 300 s (stands in for a multi-day limit).
 
 | Case | Result |
