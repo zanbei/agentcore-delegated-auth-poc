@@ -108,7 +108,7 @@ What the baseline measured (`docs/results.md`, section "PoC 2"), and what v1 cha
 |---|---|---|
 | Flow | OBO token exchange per call | 3LO consent once, Token Vault, then OBO at the background gateway per call |
 | Credential providers | `obo-test-keycloak` (OBO) | `obo-test-bg-3lo` (3LO), `obo-test-v1-bg-ex` (OBO) |
-| Needs a user token at call time | yes, every call | no |
+| User token at call time | the user's live token, on every call | the user token held by the Vault (from the one-time consent) |
 | How the user is identified | the user's JWT, verified at the gateway | `runtimeUserId`, from a registry record written while the user was present |
 | `azp` the downstream sees | `agent-app` | `agent-bg-ex` |
 

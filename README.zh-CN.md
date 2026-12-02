@@ -108,7 +108,7 @@ flowchart LR
 |---|---|---|
 | 流程 | 每次调用做 OBO 令牌交换 | 3LO 同意一次,Token Vault 保管,每次调用在后台网关做 OBO |
 | 凭据提供者 | `obo-test-keycloak`(OBO) | `obo-test-bg-3lo`(3LO)、`obo-test-v1-bg-ex`(OBO) |
-| 调用时需要用户令牌 | 需要,每次调用 | 不需要 |
+| 调用时的用户令牌 | 用户当前会话的令牌,每次调用都要 | Vault 保管的用户令牌(来自之前的一次同意) |
 | 用户身份从哪来 | 用户的 JWT,在网关校验 | `runtimeUserId`,来自用户在场时写进登记表的记录 |
 | 下游看到的 `azp` | `agent-app` | `agent-bg-ex` |
 
